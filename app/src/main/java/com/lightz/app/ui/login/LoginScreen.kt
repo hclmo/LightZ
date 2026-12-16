@@ -11,9 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -22,7 +20,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lightz.app.platform.AppUiState
 import com.lightz.app.ui.theme.BarAction
-import com.lightz.app.ui.theme.ChoiceStrip
 import com.lightz.app.ui.theme.GroupCard
 import com.lightz.app.ui.theme.LightZTheme
 import com.lightz.app.ui.theme.LightZTopBar
@@ -30,25 +27,21 @@ import com.lightz.app.ui.theme.ListRow
 import com.lightz.app.ui.theme.PrimaryButton
 import com.lightz.app.ui.theme.SectionLabel
 import com.lightz.app.ui.theme.SmartisanTextField
-import com.lightz.core.access.AccessMode
-import com.lightz.core.access.AccessPolicy
 
 /**
- * 原生登录/Cookie 会话入口。
- * 学号密码交给 SDK 统一认证接口，不保存密码；成功后只在本机加密保存会话 Cookie。
+ * 原生登录：登录只是统一认证，不在登录流程里选择线路。
+ * 学号密码交给 SDK 统一认证接口，不保存密码；成功后只在本机加密保存 CAS 会话凭证。
+ * 访问入口在「我的」中单独切换；WebVPN 需要额外网页验证或 CAS 票据不足时再进入官方页面。
  */
 @Composable
 fun LoginScreen(
     state: AppUiState,
     onBack: () -> Unit,
-    onNativeLogin: (String, String, AccessMode) -> Unit,
-    onOpenOfficial: (AccessMode) -> Unit,
+    onNativeLogin: (String, String) -> Unit,
+    onOpenOfficial: () -> Unit,
 ) {
     var account by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
-    val modes = listOf(AccessMode.DIRECT, AccessMode.WEBVPN, AccessMode.AUTO)
-    var modeIndex by rememberSaveable { mutableIntStateOf(if (state.mode == AccessMode.DIRECT) 0 else if (state.mode == AccessMode.WEBVPN) 1 else 2) }
-    val mode = modes[modeIndex]
 
     Column(Modifier.fillMaxSize().background(LightZTheme.colors.page)) {
         LightZTopBar(
@@ -62,30 +55,15 @@ fun LoginScreen(
                 .padding(horizontal = 12.dp)
                 .padding(bottom = 24.dp),
         ) {
-            SectionLabel("访问入口")
+            SectionLabel("统一身份认证")
             GroupCard {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                    ChoiceStrip(
-                        options = listOf("校内直连", "校外 WebVPN", "自动选择"),
-                        selectedIndex = modeIndex,
-                        onSelect = { modeIndex = it },
-                    )
+                Column(Modifier.padding(14.dp)) {
                     Text(
-                        when (mode) {
-                            AccessMode.DIRECT -> "仅限已接入校园网时使用；不靠 Wi-Fi 名称或定位判断。"
-                            AccessMode.WEBVPN -> "校外请走学校 WebVPN；证书由学校官方页面校验。"
-                            AccessMode.AUTO -> "网络不确定时默认走 WebVPN；进入后可在「我的」手动切换。"
-                        },
-                        modifier = Modifier.padding(start = 2.dp, top = 2.dp, bottom = 4.dp),
+                        "一次登录即可。CAS 会话凭证只在本机加密保存，直连与 WebVPN 同步都会复用它。",
                         color = LightZTheme.colors.muted,
                         fontSize = 13.sp,
                     )
-                }
-            }
-
-            SectionLabel("学号密码登录")
-            GroupCard {
-                Column(Modifier.padding(14.dp)) {
+                    Spacer(Modifier.height(10.dp))
                     SmartisanTextField(
                         label = "学号",
                         value = account,
@@ -105,35 +83,32 @@ fun LoginScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "密码只用于向学校统一认证发起登录，不写入本机。登录成功后仅加密保存会话 Cookie。",
+                        "密码只用于向学校统一认证发起登录，不写入本机。登录后保存的是会话凭证，不保存密码。",
                         color = LightZTheme.colors.muted,
                         fontSize = 12.sp,
                     )
                     Spacer(Modifier.height(12.dp))
                     PrimaryButton(
-                        text = if (state.syncing) (state.syncMessage.ifBlank { "正在登录…" }) else "登录",
-                        enabled = !state.syncing && mode != AccessMode.WEBVPN && account.isNotBlank() && password.isNotBlank(),
-                        onClick = { onNativeLogin(account, password, mode) },
+                        text = if (state.syncing) (state.syncMessage.ifBlank { "请稍候…" }) else "登录",
+                        enabled = !state.syncing && account.isNotBlank() && password.isNotBlank(),
+                        onClick = { onNativeLogin(account, password) },
                     )
                 }
             }
             state.error?.let { error ->
-                ListRow("登录失败", error)
+                ListRow("登录提示", error)
             }
-            if (mode == AccessMode.WEBVPN || state.needsReconnect) {
-                ListRow("校外 WebVPN 说明", "WebVPN 的统一认证需在学校官方页面完成；原生学号密码登录仅用于校内直连。官方页面登录后本机会话自动复用并同步。")
+            if (state.syncing && state.syncMessage.isNotBlank()) {
+                ListRow("当前进度", state.syncMessage)
             }
 
-            SectionLabel("学校官方页面登录")
+            SectionLabel("官方页面")
             GroupCard {
                 ListRow(
                     title = "打开学校官方页面",
-                    subtitle = "应用内打开 WebVPN / 教务官方登录页，登录后自动保存会话",
-                    onClick = { onOpenOfficial(mode) },
+                    subtitle = "需要短信/扫码二次验证，或 WebVPN 门户要求网页确认时使用；登录后同样保存会话并自动同步",
+                    onClick = onOpenOfficial,
                 )
-            }
-            if (state.syncMessage.isNotBlank() && state.syncing) {
-                ListRow("当前进度", state.syncMessage)
             }
         }
     }

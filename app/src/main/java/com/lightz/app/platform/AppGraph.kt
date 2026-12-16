@@ -11,6 +11,8 @@ import com.lightz.core.access.AccessMode
 import com.lightz.core.access.AccessPolicy
 import com.lightz.core.access.AccessRoute
 import com.lightz.core.access.NetworkAuthenticatedPage
+import com.lightz.core.access.WebVpnBridge
+import com.lightz.core.access.WebVpnState
 import com.lightz.core.android.LightZFactory
 import com.lightz.core.android.net.OkHttpNetworkClient
 import com.lightz.core.android.net.calendarFeeds
@@ -89,6 +91,8 @@ class AppGraph(private val app: Application) : AndroidViewModel(app) {
     private var activePage: AuthenticatedPage? = null
     private var activeRoute: AccessRoute = AccessRoute.CAMPUS
     private var activeCookie: String = ""
+    private var casCookie: String = ""
+    private var installedMode: AccessMode? = null
     private val syncMutex = Mutex()
 
     private val _state = MutableStateFlow(AppUiState())
@@ -118,27 +122,36 @@ class AppGraph(private val app: Application) : AndroidViewModel(app) {
         if (saved != null) {
             when (saved.kind) {
                 AuthKind.NATIVE -> {
-                    activeCookie = saved.cookie
-                    activeRoute = AccessRoute.CAMPUS
-                    val page = NetworkAuthenticatedPage(network, activeRoute, cookieHeader = { activeCookie })
-                    activePage = page
-                    activeSource.delegate = QingguoPageTimetableSource(
-                        page,
-                        activeRoute,
-                        expectedAccount = saved.account.takeIf { it.isNotBlank() },
-                    )
+                    casCookie = saved.cookie
+                    installedMode = null
                     _state.update {
                         it.copy(
                             loggedIn = true,
                             account = saved.account,
                             authKind = AuthKind.NATIVE,
                             mode = mode,
-                            syncMessage = "正在检查课表更新…",
+                            syncMessage = "正在恢复教务会话…",
                         )
                     }
                     reloadLocalLocked()
                     syncMutex.withLock {
                         _state.update { it.copy(syncing = true) }
+                        try {
+                            ensureNativeRoute(saved.account, saved.cookie)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            _state.update {
+                                it.copy(
+                                    syncing = false,
+                                    needsReconnect = true,
+                                    syncMessage = friendlyError(error, login = true),
+                                    error = friendlyError(error, login = true),
+                                )
+                            }
+                            reloadLocalLocked()
+                            return@withLock
+                        }
                         doSyncLocked()
                     }
                 }
@@ -167,7 +180,7 @@ class AppGraph(private val app: Application) : AndroidViewModel(app) {
 
     // ---------- 登录与会话 ----------
 
-    fun loginNative(account: String, password: String, mode: AccessMode) {
+    fun loginNative(account: String, password: String) {
         if (_state.value.syncing) return
         val user = account.trim()
         if (user.isEmpty() || password.isEmpty()) {
@@ -181,7 +194,6 @@ class AppGraph(private val app: Application) : AndroidViewModel(app) {
                     it.copy(syncing = true, syncMessage = "正在登录统一认证…", error = null, needsReconnect = false)
                 }
                 val result = withContext(Dispatchers.IO) {
-                    client.setAccessMode(mode)
                     val session = QingguoSession(network)
                     session.login(user, password)
                     val cookie = session.cookieHeader()
@@ -194,28 +206,41 @@ class AppGraph(private val app: Application) : AndroidViewModel(app) {
                     logged to cookie
                 }
                 val (logged, cookie) = result
+                casCookie = cookie
                 activeCookie = cookie
-                activeRoute = AccessRoute.CAMPUS
-                val page = NetworkAuthenticatedPage(network, activeRoute, cookieHeader = { activeCookie })
-                activePage = page
-                activeSource.delegate = QingguoPageTimetableSource(
-                    page,
-                    activeRoute,
-                    expectedAccount = logged,
-                )
-                vault.save(SavedSession(logged, cookie, activeRoute, AuthKind.NATIVE, null))
+                installedMode = null
+                vault.save(SavedSession(logged, cookie, AccessRoute.CAMPUS, AuthKind.NATIVE, null))
                 _state.update {
                     it.copy(
                         loggedIn = true,
                         account = logged,
                         authKind = AuthKind.NATIVE,
-                        mode = mode,
                         error = null,
                         needsReconnect = false,
                         syncing = true,
-                        syncMessage = "正在同步课表…",
+                        syncMessage = "正在准备同步…",
                     )
                 }
+                try {
+                    ensureNativeRoute(logged, cookie)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    installedMode = null
+                    activePage = null
+                    activeSource.delegate = null
+                    _state.update {
+                        it.copy(
+                            syncing = false,
+                            needsReconnect = true,
+                            syncMessage = friendlyError(error, login = true),
+                            error = friendlyError(error, login = true),
+                        )
+                    }
+                    reloadLocalLocked()
+                    return@launch
+                }
+                _state.update { it.copy(syncMessage = "正在同步课表…") }
                 doSyncLocked()
             } catch (cancelled: CancellationException) {
                 _state.update { it.copy(syncing = false, syncMessage = "") }
@@ -233,6 +258,70 @@ class AppGraph(private val app: Application) : AndroidViewModel(app) {
                 syncMutex.unlock()
             }
         }
+    }
+
+    /**
+     * 原生登录只产出一次 CAS 会话凭证；入口选择在「我的」里单独决定。
+     * 直连时凭证直接请求 jwgl；WebVPN 时先用同一凭证打开门户并解析教务前缀，
+     * 若门户仍停在登录页（票据不足以复用或结构变化），绝不假装成功，交给调用方提示官方页面。
+     */
+    private suspend fun ensureNativeRoute(account: String, cookie: String) {
+        val mode = client.accessMode()
+        if (activePage != null && installedMode == mode) return
+        installNativeRoute(account, cookie)
+        installedMode = mode
+    }
+
+    private suspend fun installNativeRoute(account: String, cookie: String): AccessRoute {
+        val mode = client.accessMode()
+        fun installCampus() {
+            activeCookie = cookie
+            activeRoute = AccessRoute.CAMPUS
+            val page = NetworkAuthenticatedPage(network, activeRoute, cookieHeader = { activeCookie })
+            activePage = page
+            activeSource.delegate = QingguoPageTimetableSource(
+                page,
+                activeRoute,
+                expectedAccount = account.takeIf { it.isNotBlank() },
+            )
+        }
+        if (mode == AccessMode.DIRECT) {
+            installCampus()
+            return activeRoute
+        }
+        val bridge = WebVpnBridge(network)
+        val result = runCatching { withContext(Dispatchers.IO) { bridge.openWithCas(cookie) } }.getOrNull()
+        if (result?.state == WebVpnState.AUTHENTICATED) {
+            val prefix = bridge.academicPrefix()
+            if (prefix != null) {
+                val webCookie = bridge.cookieHeader()
+                activeRoute = AccessRoute.WEBVPN
+                activeCookie = webCookie
+                val page = NetworkAuthenticatedPage(
+                    network,
+                    activeRoute,
+                    cookieHeader = { webCookie },
+                    baseUrl = SchoolProfile.WEBVPN_BASE + prefix,
+                )
+                activePage = page
+                activeSource.delegate = QingguoPageTimetableSource(
+                    page,
+                    activeRoute,
+                    expectedAccount = account.takeIf { it.isNotBlank() },
+                )
+                return activeRoute
+            }
+            if (mode == AccessMode.WEBVPN) {
+                throw CoreError.ReLoginRequired("已登录 CAS 但未找到 WebVPN 教务入口，请用官方页面登录")
+            }
+        } else if (mode == AccessMode.WEBVPN) {
+            throw CoreError.ReLoginRequired(
+                if (result?.needsUser == true) "此 CAS 凭证不能直接打开 WebVPN，请用官方页面完成统一认证"
+                else "WebVPN 暂不可达，请检查网络或使用官方页面登录",
+            )
+        }
+        installCampus()
+        return activeRoute
     }
 
     /** 官方页面（WebView）进入教务学生页后调用；页面会话和 Cookie 由宿主保管。 */
@@ -400,6 +489,28 @@ class AppGraph(private val app: Application) : AndroidViewModel(app) {
             syncMutex.withLock {
                 if (_state.value.syncing) return@withLock
                 _state.update { it.copy(syncing = true, syncMessage = "正在同步课表…") }
+                val current = _state.value
+                if (current.authKind == AuthKind.NATIVE && current.account.isNotBlank() && casCookie.isNotBlank()) {
+                    try {
+                        ensureNativeRoute(current.account, casCookie)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        installedMode = null
+                        activePage = null
+                        activeSource.delegate = null
+                        _state.update {
+                            it.copy(
+                                syncing = false,
+                                needsReconnect = true,
+                                syncMessage = friendlyError(error, login = true),
+                                error = friendlyError(error, login = true),
+                            )
+                        }
+                        reloadLocalLocked()
+                        return@withLock
+                    }
+                }
                 doSyncLocked()
             }
         }
@@ -498,12 +609,18 @@ class AppGraph(private val app: Application) : AndroidViewModel(app) {
     fun setAccessMode(mode: AccessMode) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { client.setAccessMode(mode) }
-            _state.update {
-                it.copy(
-                    mode = mode,
-                    syncMessage = "访问入口已切换为「${AccessPolicy.resolveMode(mode)}」" +
-                        if (it.loggedIn) "，按需重新连接教务" else "",
-                )
+            installedMode = null
+            if (_state.value.authKind == AuthKind.NATIVE && _state.value.loggedIn) {
+                _state.update { it.copy(mode = mode, syncMessage = "访问入口已切换为「${AccessPolicy.resolveMode(mode)}」，正在复用 CAS 凭证同步") }
+                refresh()
+            } else {
+                _state.update {
+                    it.copy(
+                        mode = mode,
+                        syncMessage = "访问入口已切换为「${AccessPolicy.resolveMode(mode)}」" +
+                            if (it.loggedIn) "，刷新或重新连接后生效" else "",
+                    )
+                }
             }
         }
     }
@@ -524,6 +641,8 @@ class AppGraph(private val app: Application) : AndroidViewModel(app) {
                 runCatching { vault.clear() }
                 activePage = null
                 activeCookie = ""
+                casCookie = ""
+                installedMode = null
                 activeSource.delegate = null
                 runCatching {
                     CookieManager.getInstance().removeAllCookies(null)

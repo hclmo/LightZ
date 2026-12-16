@@ -163,10 +163,10 @@ private fun LightZApp(graph: AppGraph, requestedTab: Int) {
                     page == "登录" -> LoginScreen(
                         state = state,
                         onBack = { page = "" },
-                        onNativeLogin = { account, password, mode -> graph.loginNative(account, password, mode) },
-                        onOpenOfficial = { mode ->
+                        onNativeLogin = { account, password -> graph.loginNative(account, password) },
+                        onOpenOfficial = {
                             officialOpenedAt = System.currentTimeMillis()
-                            officialRoute = routeFor(mode)
+                            officialRoute = routeFor(state.mode)
                         },
                     )
                     page.isNotEmpty() -> AppPage(
