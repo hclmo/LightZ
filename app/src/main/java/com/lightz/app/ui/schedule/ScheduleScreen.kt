@@ -3,15 +3,16 @@ package com.lightz.app.ui.schedule
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -23,285 +24,286 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lightz.app.platform.AppUiState
+import com.lightz.app.platform.roomOrPending
+import com.lightz.app.platform.sessionWeekdayName
+import com.lightz.app.platform.sessionTimeLabel
+import com.lightz.app.ui.theme.BarAction
+import com.lightz.app.ui.theme.GroupCard
 import com.lightz.app.ui.theme.LightZTheme
 import com.lightz.app.ui.theme.LightZTopBar
+import com.lightz.app.ui.theme.ListRow
+import com.lightz.app.ui.theme.NoticeCard
+import com.lightz.app.ui.theme.PrimaryButton
 import com.lightz.app.ui.theme.SectionLabel
+import com.lightz.core.plans.PlanColor
+import com.lightz.core.preferences.BlockBorder
+import com.lightz.core.preferences.CourseColorMode
+import com.lightz.core.preferences.CourseTextMode
+import com.lightz.core.preferences.GridDensity
+import com.lightz.core.preferences.UiPrefs
+import com.lightz.core.schedule.Session
+import com.lightz.core.widgets.WidgetSchedule
 
-/**
- * 周课表只排版传入的合成或快照数据。切周、冲突和节次由调用方决定，页面不计算教学周。
- */
-data class ScheduleCourseUi(
-    val id: String,
-    val name: String,
-    val weekday: Int,
-    val startPeriod: Int,
-    val endPeriod: Int,
-    val roomText: String,
-    val marked: Boolean = false,
-    val conflictCount: Int = 1,
+private val Palettes = mapOf(
+    "CANDY" to listOf(0xFFE8EEF8, 0xFFFCE8E6, 0xFFEAF6E9, 0xFFFFF4D9, 0xFFF0E8F8, 0xFFE4F5F5),
+    "PASTEL" to listOf(0xFFE9EFF7, 0xFFF7EAE9, 0xFFEBF4EA, 0xFFF8F2E4, 0xFFF1ECF7, 0xFFE8F4F4),
+    "VIVID" to listOf(0xFFD6E4FA, 0xFFFAD8D5, 0xFFD6EFD4, 0xFFFCE8C0, 0xFFE4D6FA, 0xFFD2EFEF),
 )
 
-data class ScheduleUiState(
-    val weekLabel: String,
-    val canPrevious: Boolean = true,
-    val canNext: Boolean = true,
-    val courses: List<ScheduleCourseUi> = emptyList(),
-    val periodCount: Int = 10,
-)
+@Composable
+private fun blockColors(session: Session, prefs: UiPrefs, dark: Boolean): Pair<Color, Color> {
+    val colors = LightZTheme.colors
+    val base = if (prefs.colorMode == CourseColorMode.SINGLE) {
+        colors.course
+    } else {
+        val plan = session.color?.let { PlanColor.of(it) }
+        val argb = plan?.argb ?: run {
+            val palette = Palettes[prefs.palettePreset.name] ?: Palettes.getValue("CANDY")
+            palette[(session.courseName.hashCode().let { if (it < 0) -it else it }) % palette.size].toLong()
+        }
+        val c = Color(argb)
+        val brightness = (prefs.paletteBrightness / 100f).coerceIn(-0.5f, 0.5f)
+        val adjusted = if (brightness >= 0f) lerp(c, Color.White, brightness) else lerp(c, Color.Black, -brightness)
+        if (dark) lerp(adjusted, Color(0xFF202226), 0.65f) else adjusted
+    }
+    val text = if (dark) Color(0xFFF0F0F1) else lerp(base, Color.Black, 0.72f)
+    return base to text
+}
 
-private val Weekdays = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+private fun clusterSessions(sessions: List<Session>): List<List<Session>> {
+    val out = mutableListOf<MutableList<Session>>()
+    for (session in sessions.sortedWith(compareBy({ it.startUnit }, { it.endUnit }))) {
+        val last = out.lastOrNull()
+        if (last != null && session.startUnit <= last.maxOf { it.endUnit }) {
+            last += session
+        } else {
+            out += mutableListOf(session)
+        }
+    }
+    return out
+}
 
 @Composable
 fun ScheduleScreen(
-    state: ScheduleUiState,
-    onPreviousWeek: () -> Unit,
+    state: AppUiState,
+    onConnect: () -> Unit,
+    onRefresh: () -> Unit,
+    onPrevWeek: () -> Unit,
     onNextWeek: () -> Unit,
-    onEmptyCell: (weekday: Int, period: Int) -> Unit,
-    onCourse: (List<ScheduleCourseUi>) -> Unit,
-    modifier: Modifier = Modifier,
+    onSemester: () -> Unit,
+    onOverview: () -> Unit,
+    onOpenSlot: (List<Session>) -> Unit,
+    onAddPlan: (Int, Int) -> Unit,
 ) {
-    Column(
-        modifier
-            .fillMaxSize()
-            .background(LightZTheme.colors.page),
-    ) {
+    val term = state.currentTerm
+    val prefs = state.prefs
+    val colors = LightZTheme.colors
+    val dark = colors.page.luminance() < 0.5f
+    val days = if (prefs.showWeekend) 7 else 5
+    val rowCount = state.periods.size.takeIf { it > 0 } ?: 10
+    val cellHeight = when (prefs.density) {
+        GridDensity.COMPACT -> 50.dp
+        GridDensity.STANDARD -> 58.dp
+        GridDensity.COMFORTABLE -> 66.dp
+    }
+    val dayWidth = when (prefs.density) {
+        GridDensity.COMPACT -> 54.dp
+        GridDensity.STANDARD -> 62.dp
+        GridDensity.COMFORTABLE -> 70.dp
+    }
+    val weekLabel = when {
+        term == null -> "设置学期"
+        state.week in term.weekIndices -> WidgetSchedule.weekLabel(state.week)
+        else -> WidgetSchedule.weekLabel(state.week).ifBlank { "第 ${state.week} 周" }
+    }
+
+    Column(Modifier.fillMaxSize().background(colors.page)) {
         LightZTopBar(
-            title = state.weekLabel,
+            title = weekLabel,
             start = {
-                WeekStep("上一周", state.canPrevious, onPreviousWeek)
+                BarAction(
+                    "上一周",
+                    enabled = term != null && (state.week - 1) in term.weekIndices,
+                    onClick = onPrevWeek,
+                )
             },
             end = {
-                WeekStep("下一周", state.canNext, onNextWeek)
+                BarAction(
+                    "下一周",
+                    enabled = term != null && (state.week + 1) in term.weekIndices,
+                    onClick = onNextWeek,
+                )
             },
         )
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BarAction("学期", onClick = onSemester)
+            BarAction("总览", onClick = onOverview)
+            BarAction(if (state.syncing) "同步中" else "刷新", enabled = !state.syncing, onClick = onRefresh)
+        }
         Column(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 12.dp),
+                .padding(bottom = 22.dp),
         ) {
-            WeekGrid(state, onEmptyCell, onCourse)
-            DayList(state, onCourse)
-        }
-    }
-}
-
-@Composable
-private fun WeekStep(label: String, enabled: Boolean, onClick: () -> Unit) {
-    val source = remember { MutableInteractionSource() }
-    Text(
-        label,
-        modifier = Modifier
-            .clickable(
-                enabled = enabled,
-                interactionSource = source,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .padding(vertical = 8.dp),
-        color = if (enabled) LightZTheme.colors.accent else LightZTheme.colors.muted,
-        fontSize = 14.sp,
-        fontWeight = FontWeight.Bold,
-    )
-}
-
-@Composable
-private fun WeekGrid(
-    state: ScheduleUiState,
-    onEmptyCell: (weekday: Int, period: Int) -> Unit,
-    onCourse: (List<ScheduleCourseUi>) -> Unit,
-) {
-    val hScroll = rememberScrollState()
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .horizontalScroll(hScroll)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-    ) {
-        Column {
-            HeaderCell("节次", 36)
-            for (period in 1..state.periodCount) {
-                HeaderCell(period.toString(), 56)
+            if (term == null) {
+                Column(Modifier.padding(12.dp)) {
+                    NoticeCard("还没有可显示的课表。连接教务并同步后，这里按教学周排列课程、节次、地点与同节冲突；点空格可添加自定义日程。")
+                    Spacer(Modifier.height(12.dp))
+                    PrimaryButton("连接教务", enabled = !state.syncing, onClick = onConnect)
+                }
+                return@Column
             }
-        }
-        Weekdays.forEachIndexed { index, label ->
-            val weekday = index + 1
-            Column {
-                HeaderCell(label, 36)
-                var period = 1
-                while (period <= state.periodCount) {
-                    val starting = state.courses.filter { course ->
-                        course.weekday == weekday && course.startPeriod == period
+            Row(
+                Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Column(Modifier.width(36.dp)) {
+                    HeaderCell("节次", 34.dp)
+                    for (period in 1..rowCount) {
+                        val info = state.periods.firstOrNull { it.indexNo == period }
+                        Box(Modifier.width(36.dp).height(cellHeight), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("$period", color = colors.title, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                if (info != null && prefs.density != GridDensity.COMPACT) {
+                                    Text(info.startText, color = colors.muted, fontSize = 9.sp)
+                                }
+                            }
+                        }
                     }
-                    if (starting.isEmpty()) {
-                        EmptyCell(weekday, period, onEmptyCell)
-                        period += 1
-                    } else {
-                        val span = starting.maxOf { (it.endPeriod - it.startPeriod + 1).coerceAtLeast(1) }
-                        CourseCell(starting, span, onCourse)
-                        period += span
+                }
+                for (weekday in 1..days) {
+                    Column(Modifier.width(dayWidth)) {
+                        HeaderCell(sessionWeekdayName(weekday), 34.dp)
+                        val daySessions = state.weekSessions.filter { it.weekday == weekday }
+                        val clusters = clusterSessions(daySessions)
+                        val covered = daySessions.flatMap { it.startUnit..it.endUnit }.toSet()
+                        Box(Modifier.width(dayWidth).height((cellHeight.value * rowCount).dp)) {
+                            Column(Modifier.fillMaxSize()) {
+                                for (period in 1..rowCount) {
+                                    val free = period !in covered
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(cellHeight)
+                                            .padding(1.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(if (free) colors.page else colors.card)
+                                            .then(
+                                                if (free) Modifier.clickable { onAddPlan(weekday, period) }
+                                                else Modifier,
+                                            ),
+                                    )
+                                }
+                            }
+                            clusters.forEach { cluster ->
+                                val start = cluster.minOf { it.startUnit }.coerceIn(1, rowCount)
+                                val end = cluster.maxOf { it.endUnit }.coerceIn(start, rowCount)
+                                val first = cluster.first()
+                                val live = cluster.any { it.id in state.day?.currentIds.orEmpty() }
+                                val (background, textColor) = blockColors(first, prefs, dark)
+                                val borderColor = when {
+                                    live && prefs.liveOutlineEnabled -> colors.accent
+                                    prefs.blockBorder == BlockBorder.NONE -> Color.Transparent
+                                    else -> colors.line
+                                }
+                                val borderWidth = if (live && prefs.liveOutlineEnabled) (prefs.liveOutlineWidth / 1.5f).coerceAtLeast(1f).dp else 1.dp
+                                val label = blockLabel(cluster, prefs, cellHeight)
+                                Box(
+                                    Modifier
+                                        .offset(y = cellHeight * (start - 1).toFloat() + 2.dp)
+                                        .width(dayWidth)
+                                        .height(cellHeight * (end - start + 1).toFloat() - 4.dp)
+                                        .padding(horizontal = 2.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(background)
+                                        .border(borderWidth, borderColor, RoundedCornerShape(6.dp))
+                                        .clickable { onOpenSlot(cluster) }
+                                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                                ) {
+                                    Column(verticalArrangement = Arrangement.Top) {
+                                        if (cluster.size > 1) {
+                                            Text("共${cluster.size}门", color = textColor.copy(alpha = 0.85f), fontSize = 9.sp, maxLines = 1)
+                                        }
+                                        if (live) {
+                                            Text("现在", color = colors.accent, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                        }
+                                        Text(label, color = textColor, fontSize = if (prefs.density == GridDensity.COMPACT) 11.sp else 12.sp,
+                                            fontWeight = FontWeight.Bold, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun HeaderCell(text: String, heightDp: Int) {
-    Box(Modifier.width(72.dp).height(heightDp.dp), contentAlignment = Alignment.Center) {
-        Text(text, color = LightZTheme.colors.title, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-private fun EmptyCell(weekday: Int, period: Int, onEmptyCell: (Int, Int) -> Unit) {
-    Box(
-        Modifier
-            .padding(2.dp)
-            .width(68.dp)
-            .height(52.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(LightZTheme.colors.card)
-            .border(0.8.dp, LightZTheme.colors.line, RoundedCornerShape(6.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Button,
-                onClick = { onEmptyCell(weekday, period) },
-            )
-            .semantics { contentDescription = "${Weekdays[weekday - 1]}第${period}节，空闲，可新增日程" },
-    )
-}
-
-@Composable
-private fun CourseCell(
-    courses: List<ScheduleCourseUi>,
-    span: Int,
-    onCourse: (List<ScheduleCourseUi>) -> Unit,
-) {
-    val first = courses.first()
-    val conflict = courses.maxOf { it.conflictCount }.coerceAtLeast(courses.size)
-    val marked = courses.any { it.marked }
-    val description = buildString {
-        append(first.name)
-        append("，")
-        append(first.roomText)
-        if (conflict > 1) append("，同节 $conflict 门")
-        if (marked) append("，当前或下一节")
-    }
-    Column(
-        Modifier
-            .padding(2.dp)
-            .width(68.dp)
-            .height((56 * span - 4).dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (marked) LightZTheme.colors.accent.copy(alpha = 0.16f) else ColorBlock)
-            .border(0.8.dp, LightZTheme.colors.line, RoundedCornerShape(6.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Button,
-                onClick = { onCourse(courses) },
-            )
-            .padding(4.dp)
-            .semantics { contentDescription = description },
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(
-            first.name,
-            color = LightZTheme.colors.body,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(first.roomText, color = LightZTheme.colors.title, fontSize = 10.sp, maxLines = 1)
-        if (conflict > 1) {
-            Text("$conflict 门", color = LightZTheme.colors.body, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        }
-        if (marked) {
-            Text("当前", color = LightZTheme.colors.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-private val ColorBlock = Color(0xFFE8EEF8)
-
-@Composable
-private fun DayList(state: ScheduleUiState, onCourse: (List<ScheduleCourseUi>) -> Unit) {
-    SectionLabel("按日列表")
-    Weekdays.forEachIndexed { index, label ->
-        val weekday = index + 1
-        val dayCourses = state.courses.filter { it.weekday == weekday }.sortedBy { it.startPeriod }
-        Text(
-            label,
-            modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp),
-            color = LightZTheme.colors.title,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        if (dayCourses.isEmpty()) {
-            Text(
-                "这天没有已同步的课程",
-                modifier = Modifier.padding(start = 16.dp, bottom = 4.dp),
-                color = LightZTheme.colors.muted,
-                fontSize = 13.sp,
-            )
-        } else {
-            dayCourses.forEach { course ->
-                val conflict = course.conflictCount.coerceAtLeast(1)
-                val extra = if (conflict > 1) "，同节 $conflict 门" else ""
-                val sameSlot = dayCourses.filter {
-                    it.startPeriod == course.startPeriod && it.endPeriod == course.endPeriod
-                }
+            if (state.weekSessions.isEmpty()) {
+                NoticeCard("第 ${state.week} 周没有已排课程。点空白格子可以添加自定义日程，或刷新刷新教务课表。")
+            }
+            if (state.needsReconnect) {
+                NoticeCard("登录会话已失效，当前显示本机缓存。重新连接教务后才能更新。")
+            }
+            SectionLabel("按天查看")
+            for (weekday in 1..days) {
+                val items = state.weekSessions.filter { it.weekday == weekday }.sortedBy { it.startUnit }
+                if (items.isEmpty()) continue
                 Text(
-                    "${course.startPeriod}–${course.endPeriod} 节  ${course.name}  ${course.roomText}$extra",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            role = Role.Button,
-                            onClick = { onCourse(sameSlot) },
-                        )
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    color = LightZTheme.colors.body,
+                    sessionWeekdayName(weekday),
+                    modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 4.dp),
+                    color = colors.title,
                     fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
+                GroupCard {
+                    items.forEachIndexed { index, item ->
+                        if (index > 0) com.lightz.app.ui.theme.LineDivider()
+                        val tag = if (item.source == "custom") "自定义日程 · " else ""
+                        ListRow(
+                            title = "${tag}${item.courseName}",
+                            subtitle = "第${item.startUnit}–${item.endUnit}节 · ${sessionTimeLabel(item, state.periods)} · ${roomOrPending(item)}",
+                            onClick = { onOpenSlot(listOf(item)) },
+                        )
+                    }
+                }
             }
         }
     }
 }
 
-@Preview(widthDp = 360, showBackground = true)
+private fun blockLabel(cluster: List<Session>, prefs: UiPrefs, cellHeight: Dp): String {
+    val first = cluster.first()
+    val compact = prefs.density == GridDensity.COMPACT
+    val room = roomOrPending(first)
+    val teacher = first.teacherName?.takeIf { it.isNotBlank() } ?: "教师待定"
+    val base = when (prefs.courseTextMode) {
+        CourseTextMode.NAME_ROOM -> if (compact) first.courseName else "${first.courseName}\n$room"
+        CourseTextMode.NAME_TEACHER -> if (compact) first.courseName else "${first.courseName}\n$teacher"
+        CourseTextMode.NAME_ONLY -> first.courseName
+        CourseTextMode.ROOM_ONLY -> room
+    }
+    return base
+}
+
 @Composable
-private fun SchedulePreview() {
-    LightZTheme {
-        ScheduleScreen(
-            state = ScheduleUiState(
-                weekLabel = "第 3 周",
-                courses = listOf(
-                    ScheduleCourseUi("1", "合成课程", 1, 1, 2, "示意教室", marked = true),
-                    ScheduleCourseUi("2", "合成实验", 1, 3, 4, "示意教室", conflictCount = 2),
-                    ScheduleCourseUi("3", "合成研讨", 1, 3, 4, "示意教室", conflictCount = 2),
-                    ScheduleCourseUi("4", "合成课程", 6, 5, 6, "示意教室"),
-                ),
-            ),
-            onPreviousWeek = {},
-            onNextWeek = {},
-            onEmptyCell = { _, _ -> },
-            onCourse = {},
-        )
+private fun HeaderCell(text: String, height: Dp) {
+    Box(Modifier.fillMaxWidth().height(height), contentAlignment = Alignment.Center) {
+        Text(text, color = LightZTheme.colors.title, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
     }
 }
+
+private fun Color.luminance(): Float = (0.2126f * red + 0.7152f * green + 0.0722f * blue)

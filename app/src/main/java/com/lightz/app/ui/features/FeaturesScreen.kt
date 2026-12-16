@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -15,16 +14,18 @@ import com.lightz.app.ui.theme.LightZTopBar
 import com.lightz.app.ui.theme.ListRow
 import com.lightz.app.ui.theme.SectionLabel
 
-const val OfficialAcademicUrl = "https://jwgl.zzuli.edu.cn"
-const val OfficialWebVpnUrl = "https://webvpn.zzuli.edu.cn/"
 const val WebVpnGuideUrl = "https://ic.zzuli.edu.cn/2022/0104/c14804a335191/page.htm"
 
-/**
- * 功能页只展示已有官方入口的组。校历、专注计时、生活、出行和支付没有可用数据源或实现时不占位。
- */
 @Composable
 fun FeaturesScreen(
-    onOpenOfficial: (url: String, external: Boolean) -> Unit,
+    onOpenStudy: (String) -> Unit,
+    onOpenCalendar: () -> Unit,
+    onOpenFocus: () -> Unit,
+    onOpenAppearance: () -> Unit,
+    onOpenWidgetPreview: () -> Unit,
+    onOpenCard: () -> Unit,
+    onOpenEnergy: () -> Unit,
+    onOpenGuide: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxSize()) {
@@ -34,22 +35,48 @@ fun FeaturesScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp)
-                .padding(bottom = 18.dp),
+                .padding(bottom = 22.dp),
         ) {
             SectionLabel("学习")
             GroupCard {
-                ListRow(
-                    title = "打开教务官网",
-                    subtitle = "外部链接 · 在官方页面查看课表",
-                    onClick = { onOpenOfficial(OfficialAcademicUrl, true) },
-                )
-                HorizontalDivider(thickness = 0.8.dp, color = LightZTheme.colors.line)
-                ListRow(
-                    title = "WebVPN 使用说明",
-                    subtitle = "外部链接 · 学校信息中心说明",
-                    onClick = { onOpenOfficial(WebVpnGuideUrl, true) },
-                )
+                row("成绩", "按学期读取教务成绩") { onOpenStudy("成绩") }
+                divider()
+                row("考试", "当前学期考试时间与地点") { onOpenStudy("考试") }
+                divider()
+                row("学籍", "读取本人在读信息，敏感字段默认遮蔽") { onOpenStudy("学籍") }
+                divider()
+                row("空教室", "读取教学楼空闲教室表") { onOpenStudy("空教室") }
+            }
+            SectionLabel("工具")
+            GroupCard {
+                row("日历与天气", "三周 · 月历 · 节假日与天气") { onOpenCalendar() }
+                divider()
+                row("专注计时", "番茄钟、暂停恢复与统计") { onOpenFocus() }
+                divider()
+                row("外观设置", "深浅色、课程块、背景与桌面组件隐私") { onOpenAppearance() }
+                divider()
+                row("桌面组件预览", "下一节 · 今日课程 · 今明课表") { onOpenWidgetPreview() }
+            }
+            SectionLabel("生活")
+            GroupCard {
+                row("校园卡", "只读余额与收支统计，不提供支付") { onOpenCard() }
+                divider()
+                row("电费", "照明/空调分表读数与每日用量统计") { onOpenEnergy() }
+            }
+            SectionLabel("出行与帮助")
+            GroupCard {
+                row("WebVPN 使用说明", "外部链接 · 学校信息中心说明") { onOpenGuide() }
             }
         }
     }
+}
+
+@Composable
+private fun row(title: String, subtitle: String, onClick: () -> Unit) {
+    ListRow(title = title, subtitle = subtitle, onClick = onClick)
+}
+
+@Composable
+private fun divider() {
+    com.lightz.app.ui.theme.LineDivider()
 }
