@@ -41,6 +41,7 @@ fun HiddenSyncHost(graph: AppGraph, state: AppUiState) {
     val official = remember(route) { route.officialAcademicPage() }
     val session = remember(route) { WebSession(context.applicationContext) }
     var webView by remember(route) { mutableStateOf<WebView?>(null) }
+    var lastAutoNav by remember(route) { mutableStateOf("") }
     val latestGraph by rememberUpdatedState(graph)
     AndroidView(
         modifier = Modifier.size(1.dp),
@@ -67,6 +68,9 @@ fun HiddenSyncHost(graph: AppGraph, state: AppUiState) {
                         ) {
                             session.detach()
                             latestGraph.onHiddenPageExpired()
+                        } else if (host == official.serviceHost && finishedUrl != lastAutoNav) {
+                            lastAutoNav = finishedUrl
+                            autoEnterAcademic(view, official) { latestGraph.onHiddenPageExpired() }
                         }
                     }
                 }

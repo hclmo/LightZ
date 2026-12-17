@@ -6,13 +6,18 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +75,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         requestedTab = routeTab(intent)
         setContent { LightZApp(graph, requestedTab) }
     }
@@ -133,26 +139,26 @@ private fun LightZApp(graph: AppGraph, requestedTab: Int) {
     }
 
     LightZTheme(dark = dark) {
-        HiddenSyncHost(graph = graph, state = state)
-        BackHandler(enabled = officialRoute != null || page.isNotEmpty() || tab != 0) {
-            when {
-                officialRoute != null -> officialRoute = null
-                page == "日程编辑" -> page = if (selectedSessions.isNotEmpty()) "课程详情" else ""
-                page.isNotEmpty() -> page = ""
-                tab != 0 -> tab = 0
+        Box(Modifier.fillMaxSize().background(LightZTheme.colors.page).windowInsetsPadding(WindowInsets.safeDrawing)) {
+            HiddenSyncHost(graph = graph, state = state)
+            BackHandler(enabled = officialRoute != null || page.isNotEmpty() || tab != 0) {
+                when {
+                    officialRoute != null -> officialRoute = null
+                    page == "日程编辑" -> page = if (selectedSessions.isNotEmpty()) "课程详情" else ""
+                    page.isNotEmpty() -> page = ""
+                    tab != 0 -> tab = 0
+                }
             }
-        }
-        val activeRoute = officialRoute
-        if (activeRoute != null) {
-            OfficialAcademicScreen(
-                route = activeRoute,
-                status = state.syncMessage,
-                onReady = { session, url -> graph.onPageReady(activeRoute, session, url) },
-                onClose = { officialRoute = null },
-            )
-            return@LightZTheme
-        }
-        Scaffold(
+            val activeRoute = officialRoute
+            if (activeRoute != null) {
+                OfficialAcademicScreen(
+                    route = activeRoute,
+                    status = state.syncMessage,
+                    onReady = { session, url -> graph.onPageReady(activeRoute, session, url) },
+                    onClose = { officialRoute = null },
+                )
+            } else {
+                Scaffold(
             containerColor = LightZTheme.colors.page,
             bottomBar = {
                 if (page.isEmpty()) BottomBar(selected = tab) { tab = it }
@@ -248,6 +254,8 @@ private fun LightZApp(graph: AppGraph, requestedTab: Int) {
                             onOpenAppearance = { page = "外观" },
                             onOpenLicense = { page = "许可" },
                         )
+                    }
+                        }
                     }
                 }
             }

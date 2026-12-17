@@ -27,6 +27,7 @@ import com.lightz.app.ui.theme.ListRow
 import com.lightz.app.ui.theme.NoticeCard
 import com.lightz.app.ui.theme.SectionLabel
 import com.lightz.core.access.AccessRoute
+import com.lightz.core.access.WebVpnFlow
 import com.lightz.core.access.officialAcademicPage
 import com.lightz.core.access.OfficialAcademicPage
 import com.lightz.core.android.web.WebSession
@@ -49,6 +50,8 @@ fun OfficialAcademicScreen(
     val session = remember(route) { WebSession(context.applicationContext) }
     var blocked by remember(route) { mutableStateOf(false) }
     var lastReportedUrl by remember(route) { mutableStateOf("") }
+    var lastAutoNavUrl by remember(route) { mutableStateOf("") }
+    var notice by remember(route) { mutableStateOf("") }
     val ready by rememberUpdatedState(onReady)
 
     Column(Modifier.fillMaxSize()) {
@@ -61,6 +64,9 @@ fun OfficialAcademicScreen(
         }
         if (blocked) {
             NoticeCard("已阻止离开当前官方入口，只允许访问学校认证与教务页面。")
+        }
+        if (notice.isNotBlank()) {
+            ListRow("提示", notice)
         }
         AndroidView(
             modifier = Modifier.weight(1f),
@@ -88,11 +94,21 @@ fun OfficialAcademicScreen(
                             val uri = Uri.parse(url)
                             if (!uri.isAllowed(official)) return
                             CookieManager.getInstance().flush()
-                            val prefix = official.academicPrefix(uri.host, uri.encodedPath.orEmpty()) ?: return
-                            session.attach(view, prefix)
-                            if (url != lastReportedUrl) {
-                                lastReportedUrl = url
-                                ready(session, url)
+                            val prefix = official.academicPrefix(uri.host, uri.encodedPath.orEmpty())
+                            if (prefix != null) {
+                                session.attach(view, prefix)
+                                if (url != lastReportedUrl) {
+                                    lastReportedUrl = url
+                                    ready(session, url)
+                                }
+                                return
+                            }
+                            if (uri.host == official.serviceHost && !uri.encodedPath.orEmpty().contains("login", ignoreCase = true) &&
+                                url != lastAutoNavUrl) {
+                                lastAutoNavUrl = url
+                                autoEnterAcademic(view, official) {
+                                    notice = "已登录官方页面，但未自动找到教务入口；请手动点击页面里的「教务系统」。"
+                                }
                             }
                         }
 
